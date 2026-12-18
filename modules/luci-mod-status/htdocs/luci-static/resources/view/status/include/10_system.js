@@ -25,6 +25,14 @@ var callSystemInfo = rpc.declare({
 	method: 'info'
 });
 
+function isIPQ807x(boardinfo) {
+	return boardinfo.release?.target === 'qualcommax/ipq807x';
+}
+
+function usesArmStatus(boardinfo) {
+	return isIPQ807x(boardinfo) || boardinfo.system.startsWith('ARM');
+}
+
 return baseclass.extend({
 	title: _('System'),
 
@@ -36,7 +44,8 @@ return baseclass.extend({
 				L.resolveDefault(callLuciVersion(), { revision: _('unknown version'), branch: 'LuCI' }),
 				L.resolveDefault(callGetUnixtime(), 0),
 				L.resolveDefault(fs.exec_direct('/sbin/cpuinfo'), ''),
-				boardinfo.system.startsWith("ARM") ? L.resolveDefault(fs.exec_direct('/sbin/usage'), '') : L.resolveDefault(fs.exec_direct('/sbin/luci-mod-status-cpu_free'), ''),
+				L.resolveDefault(fs.exec_direct(usesArmStatus(boardinfo) ? '/sbin/usage' : '/sbin/luci-mod-status-cpu_free'), ''),
+				isIPQ807x(boardinfo) ? L.resolveDefault(fs.exec_direct('/sbin/tempinfo'), '') : '',
 				uci.load('system')
 			]);
 		});
@@ -88,15 +97,18 @@ return baseclass.extend({
 			//fields[5] = cpuinfo
 			if ((L.isObject(boardinfo.release) ? boardinfo.release.target : '').startsWith("x86")) {
 				fields[5] = fields[5] + " (" + cpuinfo + ")"
-			} else if (boardinfo.system.startsWith("ARM")) {
+			} else if (usesArmStatus(boardinfo)) {
 				fields[5] = cpuinfo
 			}
 		}
 
+		if (data[6])
+			fields.splice(6, 0, _('Temperature'), data[6]);
+
 		if (data[5]) {
 			var cpu_free = data[5];
-			fields.push(_('CPU Used'))
-			if (boardinfo.system.startsWith("ARM")) {
+			fields.push(isIPQ807x(boardinfo) ? _('CPU usage (%)') : _('CPU Used'))
+			if (usesArmStatus(boardinfo)) {
 				fields.push(cpu_free)
 			} else {
 				fields.push((100 - cpu_free) + "%")

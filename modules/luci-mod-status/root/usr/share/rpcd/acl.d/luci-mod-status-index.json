@@ -5,6 +5,7 @@
 			"file": {
 				"/sbin/cpuinfo": [ "exec" ],
 				"/sbin/luci-mod-status-cpu_free": [ "exec" ],
+				"/sbin/tempinfo": [ "exec" ],
 				"/sbin/usage": [ "exec" ],
 				"/etc/board.json": [ "read" ],
 				"/proc/sys/net/netfilter/nf_conntrack_count": [ "read" ],

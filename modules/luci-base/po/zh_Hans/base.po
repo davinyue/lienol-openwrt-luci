@@ -14822,5 +14822,9 @@ msgstr "« 后退"
 msgid "CPU Info"
 msgstr "CPU 信息"
 
+#: modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/10_system.js
+msgid "Temperature"
+msgstr "温度"
+
 msgid "CPU Used"
 msgstr "CPU 使用率"
