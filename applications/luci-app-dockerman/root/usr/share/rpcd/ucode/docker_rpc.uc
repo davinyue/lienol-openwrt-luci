@@ -11,6 +11,7 @@ import * as http from 'luci.http';
 import * as fs from 'fs';
 import * as socket from 'socket';
 import { cursor } from 'uci';
+import { connect } from 'ubus';
 import * as ds from 'luci.docker_socket';
 
 // const cmdline = fs.readfile('/proc/self/cmdline');
@@ -290,15 +291,15 @@ function run_ttyd(request) {
 
 	const id = request.args.id || '';
 	const cmd = request.args.cmd || '/bin/sh';
-	const port = request.args.port || 7682;
+	const port = request.args.port ?? 7682;
 	const uid = request.args.uid || '';
 
 	if (!id || !match(id, /^[a-zA-Z0-9][a-zA-Z0-9_.\-]*$/)) {
-		return { error: 'Invalid container ID' };
+		return { code: 400, body: { error: 'Invalid container ID' } };
 	}
 
-	if (port < 1 || port > 65535) {
-		return { error: 'Invalid port number' };
+	if (type(port) != 'int' || port < 1 || port > 65535) {
+		return { code: 400, body: { error: 'Invalid port number' } };
 	}
 
 	const sock_addr = ds.get_socket_dest();
@@ -312,25 +313,27 @@ function run_ttyd(request) {
 	*/
 	const sock_str = index(sock_addr, '/') != -1 && index(sock_addr, 'unix://') == -1 ? 'unix://' + sock_addr : sock_addr;
 
-	// Stop any existing ttyd
-	system(['start-stop-daemon', '-K', '-q', '-x', '/usr/bin/ttyd']);
+	// Only procd owns the console processes. Updating one port must not
+	// stop the system ttyd service or another container's console.
+	const bus = connect();
+	if (!bus)
+		return { code: 503, body: { error: 'Unable to connect to ubus' } };
 
-	// Build ttyd argv
-	let ttyd_argv = [
-		'-q', '-d', '2', '--once', '--writable',
-		'-p', port,
-		'/usr/bin/docker', '-H', sock_str, 'exec', '-it'
+	let argv = [
+		'/usr/bin/ttyd', '-d', '2', '--once', '--writable', '-p', '' + port,
+		'--', '/usr/bin/docker', '-H', sock_str, 'exec', '-it'
 	];
-	if (uid && uid !== '') {
-		push(ttyd_argv, '-u', uid);
-	}
-	push(ttyd_argv, id, cmd);
+	if (uid)
+		push(argv, '-u', uid);
+	push(argv, id, cmd);
 
-	// Start ttyd as background daemon
-	let start_cmd = ['start-stop-daemon', '-S', '-x', '/usr/bin/ttyd', '-a', 'ttyd', '-b', '--'];
-	for (let arg in ttyd_argv)
-		push(start_cmd, arg);
-	system(start_cmd);
+	let instances = {};
+	instances['console-' + port] = { command: argv };
+	bus.call('service', 'add', { name: 'dockerman-ttyd', instances: instances });
+	const err = bus.error();
+	bus.disconnect();
+	if (err)
+		return { code: 500, body: { error: err } };
 
 	return { status: 'ttyd started' };
 }

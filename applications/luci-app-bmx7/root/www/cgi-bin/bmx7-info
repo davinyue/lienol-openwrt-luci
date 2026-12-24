@@ -53,36 +53,33 @@ print_query() {
 	resolved="$(readlink -f "$BMX7_DIR/$1")"
 	case "$resolved" in
 		"$BMX7_DIR" | "$BMX7_DIR"/*)
-			# If the query is a directory
-			[ -d "$resolved" ] &&
-			{
-			# If /all has not been specified
-				if [ -z "$QALL" ]; then
-				first=1
-				printf '{ "%s": [ ' "$1"
-				for f in "$resolved/"*; do
-					[ -e "$f" ] || continue
-					printf '{ "name": "%s" }' "$(tr -d '\n' < "$f")"
-					[ $first -eq 0 ] && printf ','
-					first=0
-				done
-				printf " ] }"
-
-			# If /all has been specified, print all the files together
-				else
-				first=1
-				printf "[ "
-				for entry in "$resolved/"*; do
-					[ -f "$entry" ] &&
-					{
-						[ $first -eq 0 ] && printf ','
-						printf "%s" "$(tr -d '\n' < "$entry")"
-						first=0
+			if [ -d "$resolved" ]; then
+				# Serialize values instead of interpolating strings into JSON.
+				# Never follow a directory entry outside the checked directory.
+				ucode -e '
+					import * as fs from "fs";
+					let dir = ARGV[0], all = ARGV[2] == "1";
+					let entries = [], result = {};
+					for (let name in fs.lsdir(dir)) {
+						let path = dir + "/" + name;
+						if (substr(name, 0, 1) == "." || fs.lstat(path)?.type != "file")
+							continue;
+						let value = fs.readfile(path);
+						if (value == null)
+							continue;
+						if (all) {
+							try { push(entries, json(value)); }
+							catch (e) { continue; }
+						}
+						else {
+							push(entries, { name: replace(value, /\n+$/, "") });
+						}
 					}
-				done
-				printf " ]"
-				fi
-			}
+					result[ARGV[1]] = entries;
+					print(sprintf("%J", all ? entries : result));
+				' -- "$resolved" "$1" "$QALL"
+				return $?
+			fi
 
 			# If the query is a file, just print the file
 			[ -f "$resolved" ] && [ -s "$resolved" ] && cat "$resolved" && return 0 || return 1
@@ -129,4 +126,3 @@ case "$QUERY" in
 esac
 
 exit 0
-
