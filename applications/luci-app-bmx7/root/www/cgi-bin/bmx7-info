@@ -87,6 +87,21 @@ print_query() {
 	esac
 }
 
+# A daemon may exit or replace a status file during a query.
+component() {
+	ucode -e '
+		import * as fs from "fs";
+		let value = {};
+		value[ARGV[0]] = "";
+		try {
+			let data = json(fs.stdin.read("all"));
+			if (type(data) == (ARGV[1] == "1" ? "array" : "object"))
+				value = data;
+		} catch (e) {}
+		print(sprintf("%J", ARGV[1] == "1" && type(value) != "array" ? [] : value));
+	' -- "$1" "$2"
+}
+
 if [ "${QUERY##*/}" = "all" ]; then
 	QUERY="${QUERY%/all}"
 	QALL=1
@@ -97,10 +112,10 @@ case "$QUERY" in
 		QALL=1
 		printf '{ "neighbours": [ '
 		printf '{ "originators": '
-		print_query originators
+		print_query originators | component originators 1
 		printf '}, '
 		printf '{ "descriptions": '
-		print_query descriptions
+		print_query descriptions | component descriptions 1
 		printf "} ] }"
 		exit 0
 		;;
@@ -114,10 +129,14 @@ case "$QUERY" in
 		;;
 	info)
 		printf '{ "info": [ '
-		print_query status && printf "," || printf '{ "status": "" },'
-		print_query interfaces && printf "," || printf '{ "interfaces": "" },'
-		print_query links && printf "," || printf '{ "links": "" },'
-		print_mem
+		print_query status | component status
+		printf ','
+		print_query interfaces | component interfaces
+		printf ','
+		print_query links | component links
+		if memory="$(print_mem)"; then
+			printf ',%s' "$memory"
+		fi
 		printf "] }"
 		;;
 	*)

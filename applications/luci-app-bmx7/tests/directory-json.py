@@ -21,6 +21,17 @@ with tempfile.TemporaryDirectory() as tmp:
     uci.write_text('#!/bin/sh\necho "$BMX_TEST_DIR"\n')
     uci.chmod(0o755)
 
+    pidof = Path(tmp) / "pidof"
+    for command in ["exit 1", "echo 99999999"]:
+        pidof.write_text("#!/bin/sh\n" + command + "\n")
+        pidof.chmod(0o755)
+        assert json.loads(query("info")) == {"info": [{"status": ""}, {"interfaces": ""}, {"links": ""}]}
+        assert json.loads(query("neighbours")) == {"neighbours": [{"originators": []}, {"descriptions": []}]}
+    (root / "status").write_text("{")
+    assert json.loads(query("info"))["info"][0] == {"status": ""}
+    (root / "status").write_text('{"status":"up"}')
+    assert json.loads(query("info"))["info"][0] == {"status": "up"}
+
     key = 'nodes"\\test'
     folder = root / key
     folder.mkdir()

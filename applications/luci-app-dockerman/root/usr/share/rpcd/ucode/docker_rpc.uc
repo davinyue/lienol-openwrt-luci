@@ -287,6 +287,30 @@ function call_docker(method, path, options) {
 	};
 };
 
+// Verify the listening inode, not just the existence of a process or
+// an HTTP response from some unrelated service on the requested port.
+function consoleListener(port, pid) {
+	let sockets = {};
+	if (pid) {
+		let dir = '/proc/' + pid + '/fd/';
+		for (let fd in fs.lsdir(dir) || [])
+			sockets[fs.readlink(dir + fd)] = true;
+	}
+	for (let table in [ '/proc/net/tcp', '/proc/net/tcp6' ]) {
+		let file = fs.open(table, 'r');
+		if (!file)
+			continue;
+		let line;
+		while ((line = file.read('line'))) {
+			let cols = split(trim(line), /[ \t]+/);
+			if (cols[3] == '0A' && split(cols[1], ':')[1] == sprintf('%04X', port) &&
+			    (!pid || sockets['socket:[' + cols[9] + ']']))
+				return true;
+		}
+	}
+	return false;
+}
+
 function run_ttyd(request) {
 
 	const id = request.args.id || '';
@@ -327,15 +351,42 @@ function run_ttyd(request) {
 		push(argv, '-u', uid);
 	push(argv, id, cmd);
 
+	// Serialize check/add/readiness across RPC workers. Never replace a
+	// live console, even when the caller requests the same container.
+	const lock = fs.open('/var/run/dockerman-console.lock', 'a');
+	if (!lock || !lock.lock('xn'))
+		return { code: 409, body: { error: 'Console startup busy, retry shortly' } };
+
+	const name = 'dockerman-ttyd';
+	const key = 'console-' + port;
+	function current() {
+		let services = bus.call('service', 'list', { name: name });
+		return services?.[name]?.instances?.[key];
+	}
+
+	let active = current();
+	if (bus.error())
+		return { code: 503, body: { error: 'Unable to query procd' } };
+	if (active?.running || consoleListener(port))
+		return { code: 409, body: { error: 'Port in use, choose another console port' } };
+
 	let instances = {};
-	instances['console-' + port] = { command: argv };
-	bus.call('service', 'add', { name: 'dockerman-ttyd', instances: instances });
+	instances[key] = { command: argv };
+	bus.call('service', 'add', { name: name, instances: instances });
 	const err = bus.error();
-	bus.disconnect();
 	if (err)
 		return { code: 500, body: { error: err } };
 
-	return { status: 'ttyd started' };
+	for (let i = 0; i < 30; i++) {
+		sleep(50);
+		let state = current();
+		if (state?.running && state.pid && consoleListener(port, state.pid))
+			return { status: 'ttyd started', port: port };
+		if (state && !state.running)
+			break;
+	}
+	bus.call('service', 'delete', { name: name, instance: key });
+	return { code: 503, body: { error: 'Console failed to listen on requested port' } };
 }
 
 // https://docs.docker.com/reference/api/engine/version/v1.47/

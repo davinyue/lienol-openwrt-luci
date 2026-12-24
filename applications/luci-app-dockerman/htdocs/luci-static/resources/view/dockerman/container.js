@@ -1738,35 +1738,8 @@ return dm2.dv.extend({
 				frameContainer.style.display = 'block';
 				const ttydFrame = document.getElementById('ttyd-frame');
 				if (ttydFrame) {
-					// Wait for ttyd to fully start and be ready for connections
-					// Use a retry pattern to handle timing variations
-					const waitForTtydReady = (attempt = 0, maxAttempts = 5, initialDelay = 500) => {
-						const delay = initialDelay + (attempt * 200); // Increase delay on retries
-
-						setTimeout(() => {
-							const protocol = window.location.protocol === 'https:' ? 'https' : 'http';
-							const ttydUrl = `${protocol}://${window.location.hostname}:${port}`;
-
-							// Test connection with a simple HEAD request
-							fetch(ttydUrl, { method: 'HEAD', mode: 'no-cors' })
-								.then(() => {
-									// Connection successful, load the iframe
-									ttydFrame.src = ttydUrl;
-								})
-								.catch(() => {
-									// Connection failed, retry if we haven't exceeded max attempts
-									if (attempt < maxAttempts - 1) {
-										waitForTtydReady(attempt + 1, maxAttempts, initialDelay);
-									} else {
-										// Max retries exceeded, load iframe anyway
-										ttydFrame.src = ttydUrl;
-										view.showNotification(_('Warning'), _('TTYd may still be starting up'), 5000, 'warning');
-									}
-								});
-						}, delay);
-					};
-
-					waitForTtydReady();
+					// The RPC verifies the listener belongs to the managed ttyd.
+					ttydFrame.src = `${window.location.protocol}//${window.location.hostname}:${port}`;
 				}
 			}
 
