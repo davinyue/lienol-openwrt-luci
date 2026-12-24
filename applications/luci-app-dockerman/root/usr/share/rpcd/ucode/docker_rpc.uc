@@ -328,13 +328,6 @@ function run_ttyd(request) {
 
 	const sock_addr = ds.get_socket_dest();
 
-	/* Build the full command:
-	ttyd --writable -d 2 --once -p PORT docker -H unix://SOCKET exec -it [-u UID] CONTAINER CMD
-
-	if the socket is /var/run/docker.sock, prefix unix://
-
-	Note: invocations of docker -H x.x.x.x:2375 [..] will fail after v27 without --tls*
-	*/
 	const sock_str = index(sock_addr, '/') != -1 && index(sock_addr, 'unix://') == -1 ? 'unix://' + sock_addr : sock_addr;
 
 	// Only procd owns the console processes. Updating one port must not
@@ -343,9 +336,18 @@ function run_ttyd(request) {
 	if (!bus)
 		return { code: 503, body: { error: 'Unable to connect to ubus' } };
 
+	const nonce = trim(fs.readfile('/proc/sys/kernel/random/uuid') || '');
+	if (!nonce)
+		return { code: 503, body: { error: 'Unable to allocate console token' } };
+	const marker = '/var/run/dockerman-pending-' + port + '-' + nonce;
+
 	let argv = [
 		'/usr/bin/ttyd', '-d', '2', '--once', '--writable', '-p', '' + port,
-		'--', '/usr/bin/docker', '-H', sock_str, 'exec', '-it'
+		// ttyd starts the child on first use. Exactly one of this child
+		// and the expiry job can remove this launch's marker. All Docker
+		// arguments remain positional, never part of the shell program.
+		'--', '/bin/sh', '-c', 'rm "$1" || exit 1; shift; exec "$@"',
+		'dockerman', marker, '/usr/bin/docker', '-H', sock_str, 'exec', '-it'
 	];
 	if (uid)
 		push(argv, '-u', uid);
@@ -359,32 +361,44 @@ function run_ttyd(request) {
 
 	const name = 'dockerman-ttyd';
 	const key = 'console-' + port;
+	const timer = 'expiry-' + port;
 	function current() {
 		let services = bus.call('service', 'list', { name: name });
-		return services?.[name]?.instances?.[key];
+		return services?.[name]?.instances;
 	}
 
 	let active = current();
 	if (bus.error())
 		return { code: 503, body: { error: 'Unable to query procd' } };
-	if (active?.running || consoleListener(port))
+	if (active?.[key]?.running || consoleListener(port))
 		return { code: 409, body: { error: 'Port in use, choose another console port' } };
+
+	const expiry = '/usr/share/dockerman/expire.uc';
+	if (!fs.stat(expiry)?.size || !fs.writefile(marker, nonce))
+		return { code: 503, body: { error: 'Unable to prepare console timeout' } };
 
 	let instances = {};
 	instances[key] = { command: argv };
+	instances[timer] = { command: ['/usr/bin/ucode', expiry, key, marker] };
 	bus.call('service', 'add', { name: name, instances: instances });
 	const err = bus.error();
-	if (err)
+	if (err) {
+		fs.unlink(marker);
 		return { code: 500, body: { error: err } };
+	}
 
 	for (let i = 0; i < 30; i++) {
 		sleep(50);
 		let state = current();
-		if (state?.running && state.pid && consoleListener(port, state.pid))
+		let console = state?.[key];
+		if (console?.running && console.pid && state?.[timer]?.running &&
+		    consoleListener(port, console.pid))
 			return { status: 'ttyd started', port: port };
-		if (state && !state.running)
+		if (console && !console.running)
 			break;
 	}
+	fs.unlink(marker);
+	bus.call('service', 'delete', { name: name, instance: timer });
 	bus.call('service', 'delete', { name: name, instance: key });
 	return { code: 503, body: { error: 'Console failed to listen on requested port' } };
 }
